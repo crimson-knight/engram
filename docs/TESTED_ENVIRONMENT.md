@@ -30,10 +30,11 @@ were left unset throughout; `LLAMERO_HOME` was absent throughout.
 | Architecture | arm64 (Apple Silicon) |
 | C toolchain | Xcode Command Line Tools `cc` + `ld64.lld` (via `clang`) |
 
-**Untested**: Linux (any distro), Intel Mac (x86_64), any BSD, Windows (not a
-target — engram assumes a POSIX `sh` for its git hooks). Apple Silicon and
-macOS are environment givens of the machine this was built on, not a
-deliberate scoping decision — they are simply what has actually been run.
+**Not supported**: Intel Macs (x86_64). On macOS, engram supports Apple Silicon
+only (maintainer decision, 2026-12-18).
+
+**Untested**: Linux (any distro), any BSD, Windows (not a target — engram
+assumes a POSIX `sh` for its git hooks).
 
 ## Toolchain
 
