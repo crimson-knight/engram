@@ -430,8 +430,9 @@ specific, fully-recorded environment: macOS/Apple Silicon, Crystal 1.20.0,
 stock `shards` 0.20.0, the system `libsqlite3` (confirmed FTS5-enabled), git
 2.50.1. See **[`docs/TESTED_ENVIRONMENT.md`](docs/TESTED_ENVIRONMENT.md)** for
 the exact versions, how each was confirmed, a requirements-vs-graceful-
-degradation table, and what's explicitly untested (Linux, Intel Mac, other
-`libsqlite3` builds). If you hit a failure this README doesn't explain, diff
+degradation table, and what's explicitly untested (Linux, other `libsqlite3`
+builds). On macOS, engram supports Apple Silicon only; Intel Macs are not
+supported. If you hit a failure this README doesn't explain, diff
 your environment against that file first — it's the gap-localization ledger
 for exactly that situation.
 
