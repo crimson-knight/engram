@@ -47,7 +47,7 @@ end
 # operations — none used here — require it) so specs never touch the real
 # project repo or HOME.
 private def init_git_repo(dir : String) : Nil
-  Process.run("git", ["init", "-q"], chdir: dir)
+  Process.run("git", ["init", "-q", "-b", "main"], chdir: dir)
   Process.run("git", ["config", "user.email", "engram-spec@example.com"], chdir: dir)
   Process.run("git", ["config", "user.name", "Engram Spec"], chdir: dir)
 end
@@ -311,7 +311,7 @@ describe "engram CLI" do
       checkout_stdout = IO::Memory.new
       checkout_stderr = IO::Memory.new
       checkout_status = Process.run("git", ["checkout", "-q", "main"], chdir: dir,
-        env: {"PATH" => "/usr/bin:/bin", "HOME" => ENV["HOME"]}, clear_env: true,
+        env: {"PATH" => "/usr/bin:/bin", "HOME" => dir, "GIT_CONFIG_SYSTEM" => File::NULL}, clear_env: true,
         output: checkout_stdout, error: checkout_stderr)
       checkout_status.success?.should be_true
       checkout_stderr.to_s.should_not contain("command not found")

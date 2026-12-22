@@ -22,7 +22,7 @@ end
 private def with_temp_repo(&)
   SpecHelper.with_tempdir do |dir|
     Dir.mkdir_p(memories_dir(dir))
-    Process.run("git", ["init", "-q"], chdir: dir)
+    Process.run("git", ["init", "-q", "-b", "main"], chdir: dir)
     yield dir
   end
 end
