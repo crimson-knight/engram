@@ -46,6 +46,35 @@ class MissionContextTest < Minitest::Test
     out
   end
 
+  def test_the_goal_sheet_and_its_path_are_utf8_without_a_locale
+    Dir.mktmpdir do |home|
+      file = File.join(home, "café.md")
+      body = "## GOAL SHEET\nOpen the café.\n"
+      expected = "<goal-sheet>\n#{body.strip}\n</goal-sheet>\n"
+      RUNTIMES.each do |root|
+        cmd = File.join(root, "bin/mission-inject-hook")
+        [nil, "C", "en_US.UTF-8"].each do |locale|
+          env = {"HOME" => home, "PATH" => ENV.fetch("PATH"), "ENGRAM_MISSIONS_FILE" => file}
+          env["LC_ALL"] = locale if locale
+          call = lambda do
+            out, err, status = Open3.capture3(env, cmd, chdir: home, unsetenv_others: true)
+            [status.exitstatus, out, err]
+          end
+          File.binwrite(file, body)
+          assert_equal [0, expected, ""], call.call, "Read the goal sheet without relying on a locale"
+          skipped = [0, "", "engram-agent: mission injection skipped: EncodingError: invalid UTF-8 in mission input\n"]
+          env["ENGRAM_MISSIONS_FILE"] = file.b + "\xff".b
+          assert_equal skipped, call.call
+          env["ENGRAM_MISSIONS_FILE"] = file
+          File.binwrite(file, body.b + "\xff".b)
+          assert_equal skipped, call.call
+          File.binwrite(file, body)
+          assert_equal [0, expected, ""], call.call
+        end
+      end
+    end
+  end
+
   def test_the_two_distributions_and_both_session_formats
     files = RUNTIMES.map { |root| File.binread(File.join(root, "lib/engram_agent.rb")) }
     assert_equal files.first, files.last

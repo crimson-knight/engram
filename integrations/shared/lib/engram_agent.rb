@@ -286,11 +286,14 @@ module EngramAgent
 
     def missions_context
       load_config
-      path = ENV["ENGRAM_MISSIONS_FILE"].to_s
+      path = ENV["ENGRAM_MISSIONS_FILE"].to_s.dup.force_encoding(Encoding::UTF_8)
       return "" if path.empty?
+      raise EncodingError, "invalid UTF-8 in mission input" unless path.valid_encoding?
       path = expand_path(path)
       return "" unless File.file?(path)
-      mission_sections(File.read(path))
+      markdown = File.binread(path).force_encoding(Encoding::UTF_8)
+      raise EncodingError, "invalid UTF-8 in mission input" unless markdown.valid_encoding?
+      mission_sections(markdown)
     rescue StandardError => e
       warn "engram-agent: mission injection skipped: #{e.class}: #{e.message}"
       ""
