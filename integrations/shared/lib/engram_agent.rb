@@ -290,10 +290,22 @@ module EngramAgent
       return "" if path.empty?
       path = expand_path(path)
       return "" unless File.file?(path)
-      sections = File.read(path).split(/^##\s+/, -1).drop(1)
-      active = sections.select { |section| section.match?(/\*\*Status:\*\*\s*ACTIVE/i) }
-      return "" if active.empty?
-      output = +"<mission-ledger>\nACTIVE MISSIONS (resolve work against these names and aliases before starting):\n\n"
+      mission_sections(File.read(path))
+    rescue StandardError => e
+      warn "engram-agent: mission injection skipped: #{e.class}: #{e.message}"
+      ""
+    end
+
+    def mission_sections(markdown)
+      sections = markdown.split(/^##[ \t]+/, -1).drop(1)
+      sheets, missions = sections.partition { |section| section.match?(/\AGOAL SHEET\b/) }
+      output = +""
+      output << "<goal-sheet>\n## #{sheets.first.strip}\n</goal-sheet>" unless sheets.empty?
+      active = missions.select { |section| section.match?(/\*\*Status:\*\*\s*ACTIVE/i) }
+      return output if active.empty?
+
+      output << "\n\n" unless output.empty?
+      output << "<mission-ledger>\nACTIVE MISSIONS (resolve work against these names and aliases before starting):\n\n"
       active.each do |section|
         lines = section.lines
         output << "## #{lines.first.to_s.strip}\n"
@@ -302,9 +314,6 @@ module EngramAgent
       end
       output << "If this work matches none, record the matching mission in the configured source.\n</mission-ledger>"
       output
-    rescue StandardError => e
-      warn "engram-agent: mission injection skipped: #{e.class}: #{e.message}"
-      ""
     end
 
     def detect_codex(payload, transcript_path = nil)

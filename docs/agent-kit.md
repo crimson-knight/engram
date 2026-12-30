@@ -77,12 +77,12 @@ with the `reader-inject-hook --full` helper or through the engram MCP tools.
 
 | Hook or helper | What it does | Claude Code | Codex CLI |
 |---|---|---|---|
-| SessionStart | Syncs the ledger; adds a short reader reminder and optional active missions. On compact resume it restores the checkpoint. | Writes a `MEMORY.md` index and page files to Claude's project auto-memory directory, then emits the reminder. | Emits a `MEMORY.md`-style index and reminder in `hookSpecificOutput.additionalContext` on startup, resume, clear, and compact. |
+| SessionStart | Syncs the ledger and adds a short reader reminder, the optional goal sheet and active missions. On compact resume it restores the checkpoint. | Writes a `MEMORY.md` index and page files to Claude's project auto-memory directory, then emits the reminder. | Emits a `MEMORY.md`-style index and reminder in `hookSpecificOutput.additionalContext` on startup, resume, clear, and compact. |
 | Stop reflection gate | Scans the transcript. If it finds a state-changing action without a new ledger entry, it blocks once and asks for a useful migration. An unclear-reader message also requires a new memory with topic `reader`. | Reads transcript lines with user messages and `Write`, `Edit`, or `MultiEdit` tool calls. | Reads rollout JSONL `response_item` calls, including `apply_patch` and `exec` command input, and uses Codex Stop fields such as `transcript_path`, `stop_hook_active`, `hook_event_name`, and `turn_id`. A repeated block is allowed through to prevent a loop. |
 | PreCompact | Extracts a deterministic fallback checkpoint from the transcript. Automatic compaction waits once for a fresh checkpoint when the last checkpoint is missing or stale. | Uses Claude's PreCompact event and decision output. | Uses Codex's PreCompact event and JSON `continue: false` output to pause compaction. |
 | PostCompact | Archives the compact summary and prunes checkpoints older than 14 days. | Uses Claude's PostCompact event. | Uses Codex's PostCompact event. |
 | Reader reminder | Prints a short reminder at session start; `--full` prints the reader card. | SessionStart reminder plus a command helper. | SessionStart `additionalContext` reminder plus a command helper. |
-| Mission injection | Prints active missions from the optional `ENGRAM_MISSIONS_FILE`. | SessionStart when configured; otherwise no-op. | SessionStart `additionalContext` when configured; otherwise no-op. |
+| Mission injection | Prints the optional goal sheet before active missions from `ENGRAM_MISSIONS_FILE`. | SessionStart when configured; otherwise no-op. | SessionStart `additionalContext` when configured; otherwise no-op. |
 | Reader-miss detector | Scans user messages for unclear-reader signals for the reflection gate. | Reads Claude transcript user messages. | Reads Codex rollout user messages from recognized JSONL records. |
 | Reader jargon gate | Checks a draft against the reader vocabulary in the ledger. | Shared helper used by the reader instructions. | Shared helper used by the reader skill. |
 | Reader token estimate | Gives a generic character-based token estimate. | Shared command helper. | Shared command helper. |
@@ -136,7 +136,7 @@ environment inherited by Codex. Hook commands read the same values.
 |---|---|
 | `ENGRAM_LEDGER` | Nearest Git repository containing `.agents/memories`, then `~/agent_memory`. |
 | `ENGRAM_BIN` | `engram` resolved from `PATH`. |
-| `ENGRAM_MISSIONS_FILE` | Unset; mission injection becomes a no-op. |
+| `ENGRAM_MISSIONS_FILE` | Optional Markdown file. The first level-two heading beginning with the words `GOAL SHEET` supplies the goals, even without active missions. A title such as `## GOAL SHEET, May` works. The next level-two heading ends the section. |
 | `ENGRAM_READER_NAME` | Unset; reminder says “the user.” |
 | `ENGRAM_MEMORY_VIEW_DIR` | Claude only; derived from `CLAUDE_PROJECT_DIR` or SessionStart `cwd` when unset. |
 | `ENGRAM_CHECKPOINT_DIR` | Harness-specific checkpoint folder below Claude config or `CODEX_HOME`. |

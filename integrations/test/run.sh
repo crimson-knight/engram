@@ -2,6 +2,7 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ruby "$repo_root/integrations/test/mission_context_test.rb"
 temp_root=$(mktemp -d "${TMPDIR:-/tmp}/engram-agent-kit.XXXXXX")
 cleanup() {
   if [ "${ENGRAM_TEST_KEEP_TMP:-0}" = 1 ]; then
