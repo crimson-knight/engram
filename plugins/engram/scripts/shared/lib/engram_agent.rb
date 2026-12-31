@@ -767,7 +767,9 @@ module EngramAgent
     end
 
     def read_payload
-      parsed = JSON.parse(STDIN.read)
+      input = STDIN.read.force_encoding(Encoding::UTF_8)
+      return {} unless input.valid_encoding?
+      parsed = JSON.parse(input)
       parsed.is_a?(Hash) ? parsed : {}
     rescue StandardError
       {}

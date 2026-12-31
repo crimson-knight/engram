@@ -408,6 +408,46 @@ class MissionContextTest < Minitest::Test
     end
   end
 
+  def test_hook_input_is_utf8_before_the_json_parser_converts_its_encoding
+    event = {"cwd" => "/sample/café", "session_id" => "sample", "source" => "compact"}
+    json = JSON.method(:parse)
+    convert = ->(input) { json.call(input.encode(Encoding::UTF_8)) }
+    JSON.stub(:parse, convert) do
+      read = lambda do |bytes|
+        input = bytes.dup.force_encoding(Encoding::US_ASCII)
+        STDIN.stub(:read, input) { EngramAgent.read_payload }
+      end
+      assert_equal event, read.call(JSON.generate(event)), "Preserve a named session in an ASCII launch"
+      ["", "{", "[]", "null", "{\"cwd\":\"\xff\"}".b].each do |bad|
+        assert_equal({}, read.call(bad))
+        assert_equal event, read.call(JSON.generate(event))
+      end
+    end
+  end
+
+  def test_the_same_accented_request_reaches_checkpoint_restore_and_stop
+    in_session do
+      @env["LC_ALL"] = "C"
+      path = File.join(@home, ".codex/checkpoints/sample.md")
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "Resume café.")
+      request = JSON.generate("cwd" => @home, "session_id" => "sample",
+                              "transcript_path" => File.join(@home, "sessions/2026/01/02/rollout-sample.jsonl"))
+      RUNTIMES.product([["checkpoint", "restore"], ["reflect"]]).each do |root, args|
+        program = File.join(root, "bin/engram-agent")
+        out, err, status = Open3.capture3(@env, program, *args, stdin_data: request, chdir: @home, unsetenv_others: true)
+        assert_equal [0, ""], [status.exitstatus, err]
+        if args.first == "reflect"
+          assert_equal({"continue" => true}, JSON.parse(out))
+        else
+          result = JSON.parse(out).fetch("hookSpecificOutput")
+          assert_equal "SessionStart", result.fetch("hookEventName")
+          assert_includes result.fetch("additionalContext"), "Resume café."
+        end
+      end
+    end
+  end
+
   def test_the_two_distributions_and_both_session_formats
     files = RUNTIMES.map { |root| File.binread(File.join(root, "lib/engram_agent.rb")) }
     assert_equal files.first, files.last
