@@ -394,6 +394,20 @@ class MissionContextTest < Minitest::Test
     end
   end
 
+  def test_a_relative_project_finds_the_accented_repository_in_every_locale
+    RUNTIMES.product([nil, "C", "en_US.UTF-8"]).each do |root, locale|
+      in_session do |path|
+        @env["CLAUDE_PROJECT_DIR"] = "."
+        @env["LC_ALL"] = locale
+        File.write(path, GOALS)
+        view = File.join(@home, ".claude/projects", File.realpath(@home).tr("/", "-"), "memory/MEMORY.md")
+        refute File.exist?(view)
+        assert_includes session_text(root, false, "startup"), FIRST
+        assert_includes File.read(view), "# Memory Index"
+      end
+    end
+  end
+
   def test_the_two_distributions_and_both_session_formats
     files = RUNTIMES.map { |root| File.binread(File.join(root, "lib/engram_agent.rb")) }
     assert_equal files.first, files.last
