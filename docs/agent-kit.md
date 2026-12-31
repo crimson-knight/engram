@@ -136,12 +136,24 @@ environment inherited by Codex. Hook commands read the same values.
 |---|---|
 | `ENGRAM_LEDGER` | Nearest Git repository containing `.agents/memories`, then `~/agent_memory`. |
 | `ENGRAM_BIN` | `engram` resolved from `PATH`. |
-| `ENGRAM_MISSIONS_FILE` | Optional Markdown file. The first level-two heading beginning with the words `GOAL SHEET` supplies the goals, even without active missions. A title such as `## GOAL SHEET, May` works. The next level-two heading ends the section. |
+| `ENGRAM_MISSIONS_FILE` | Optional UTF-8 Markdown file. The first level-two heading beginning with the words `GOAL SHEET` supplies the goals, even without active missions. A title such as `## GOAL SHEET, May` works. The next level-two heading ends the section. The goal block has a 4,096-character limit including its tags. Longer text ends with `[clipped]` before the closing tag. |
+| `ENGRAM_CONTEXT_MAX_CHARS` | Session context has a default ceiling of 24,000 Unicode characters. A smaller configured limit applies alongside the client limits below. |
 | `ENGRAM_READER_NAME` | Unset; reminder says “the user.” |
 | `ENGRAM_MEMORY_VIEW_DIR` | Claude only; derived from `CLAUDE_PROJECT_DIR` or SessionStart `cwd` when unset. |
 | `ENGRAM_CHECKPOINT_DIR` | Harness-specific checkpoint folder below Claude config or `CODEX_HOME`. |
 | `ENGRAM_AGENT_ENV` | Optional config file path; default is `$XDG_CONFIG_HOME/engram/agent.env` or `~/.config/engram/agent.env`. |
 | `ENGRAM_GATE_BYPASS` | Unset; set to `1` only to bypass Stop reflection checks. |
+
+Plain text reserves a final newline within the [10,000-character Claude Code
+limit](https://code.claude.com/docs/en/hooks#json-output). The Codex hook
+keeps its decoded context within 10,000 UTF-8 bytes under the
+[default output limit](https://learn.chatgpt.com/docs/hooks).
+
+When space is tight, SessionStart reserves the checkpoint path, a short
+goal, the active headings and a reader reminder. It uses the remaining
+room for the restored checkpoint, goals, mission details, reminder and
+memory index in that order. A shortened section points to the full source.
+Run `mission-inject-hook` to read the full active details.
 
 ## Verification
 

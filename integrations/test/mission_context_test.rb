@@ -75,6 +75,226 @@ class MissionContextTest < Minitest::Test
     end
   end
 
+  def test_the_first_character_past_the_sheet_limit_is_marked
+    frame = "<goal-sheet>\n## GOAL SHEET\n\n</goal-sheet>"
+    count = 4096 - frame.length
+    notice = "\nRead the full goal sheet in ENGRAM_MISSIONS_FILE. [clipped]"
+    [count - 1, count, count + 1].each do |size|
+      markdown = "## GOAL SHEET\n" + "é" * size + "\n"
+      expected = size > count ? "é" * (count - notice.length) + notice : "é" * size
+      sheet = "<goal-sheet>\n## GOAL SHEET\n#{expected}\n</goal-sheet>"
+      assert_equal sheet, EngramAgent.mission_sections(markdown), "Keep the goal sheet within its limit"
+      assert_equal sheet + "\n\n" + LEDGER, EngramAgent.mission_sections(markdown + ACTIVE)
+    end
+  end
+
+  def session_text(root, codex, source)
+    payload = {"cwd" => @home, "session_id" => "sample", "source" => source}
+    payload["transcript_path"] = File.join(@home, "sessions/2026/01/02/rollout-example.jsonl") if codex
+    out = invoke(File.join(root, "bin/engram-agent"), payload)
+    return out.chomp unless codex
+    event = JSON.parse(out).fetch("hookSpecificOutput")
+    assert_equal "SessionStart", event.fetch("hookEventName")
+    event.fetch("additionalContext")
+  end
+
+  def in_session
+    Dir.mktmpdir do |dir|
+      @home = File.join(dir, "josé")
+      FileUtils.mkdir_p(File.join(@home, ".agents/memories"))
+      sync = File.join(@home, "engram")
+      File.write(sync, "#!/bin/sh\ntest \"$*\" = 'sync --quiet'\n")
+      File.chmod(0700, sync)
+      path = File.join(@home, "missions.md")
+      @env = {"HOME" => @home, "PATH" => ENV.fetch("PATH"), "ENGRAM_BIN" => sync,
+              "ENGRAM_LEDGER" => @home, "ENGRAM_MISSIONS_FILE" => path, "ENGRAM_READER_NAME" => "Zoë"}
+      yield path
+    end
+  end
+
+  def test_both_session_clients_join_accented_parts_in_every_locale
+    in_session do |path|
+      RUNTIMES.product([false, true]).each do |root, codex|
+        checkpoint = File.join(@home, codex ? ".codex" : ".claude", "checkpoints/sample.md")
+        [nil, "C", "en_US.UTF-8"].each do |locale|
+          @env["LC_ALL"] = locale
+          File.write(path, "## GOAL SHEET\nOpen the café.\n" + ACTIVE)
+          text = session_text(root, codex, "startup")
+          assert_includes text, "for Zoë"
+          if codex
+            assert_includes text, "# Memory Index"
+          else
+            assert_equal 1, Dir.glob(File.join(@home, ".claude/projects/*/memory/MEMORY.md")).size
+          end
+          assert_includes text, "Open the café.\n</goal-sheet>\n\n" + LEDGER
+          assert text.end_with?("Checkpoint file for this session: #{checkpoint}")
+          File.write(path, ACTIVE.sub("One build", "Open the café"))
+          text = session_text(root, codex, "startup")
+          assert_includes text, LEDGER.sub("One build", "Open the café")
+          refute_includes text, "<goal-sheet>"
+        end
+      end
+    end
+  end
+
+  def test_a_long_index_cannot_hide_the_goal_or_checkpoint_path
+    parts = {index: "i" * 300, reminder: "reader".b, sheet: FIRST, active: LEDGER,
+             checkpoint: "Résumé".b, path: "/josé/sample.md".b}
+    tail = ["reader", FIRST, LEDGER, "Résumé", "/josé/sample.md"].join("\n\n")
+    full = "i" * 300 + "\n\n" + tail
+    assert_equal full, EngramAgent.session_text(parts, full.length)
+    assert_equal full, EngramAgent.session_text(parts, full.length + 1)
+    note = "\n[engram context clipped] Read the full index in the engram ledger."
+    clipped = "i" * (299 - note.length) + note + "\n\n" + tail
+    assert_equal clipped, EngramAgent.session_text(parts, full.length - 1)
+    assert EngramAgent.session_text(parts, tail.length).end_with?(tail)
+    assert_equal "", EngramAgent.session_text(parts, 0)
+    assert_equal "�", EngramAgent.display_text("\xff".b)
+    assert_equal "Résumé".b, parts[:checkpoint]
+  end
+
+  def test_clipping_uses_complete_markers_and_a_complete_heading
+    ending = "\nRead the full goal sheet in ENGRAM_MISSIONS_FILE. [clipped]\n</goal-sheet>"
+    heading = "<goal-sheet>\n## GOAL SHEET"
+    minimum = heading.length + ending.length
+    long = heading + "x" * 100
+    ["", "[clipped]", "[clipped]"].each_with_index do |expected, i|
+      assert_equal expected, EngramAgent.fit_part(long, 8 + i, ending)
+    end
+    assert_equal "[clipped]", EngramAgent.fit_part(long, minimum - 1, ending)
+    assert_equal heading + ending, EngramAgent.fit_part(long, minimum, ending)
+    assert_equal heading + "x" + ending, EngramAgent.fit_part(long, minimum + 1, ending)
+    ordinary = "\n[engram context clipped]"
+    assert_equal "[clipped]", EngramAgent.fit_part(long, ordinary.length - 1, ordinary)
+    assert_equal ordinary, EngramAgent.fit_part(long, ordinary.length, ordinary)
+  end
+
+  def test_large_goal_preserves_active_missions_and_checkpoint
+    in_session do |path|
+      File.write(path, "## GOAL SHEET\n" + "é" * 28_000 + "\n" + ACTIVE)
+      [false, true].each do |codex|
+        checkpoint = File.join(@home, codex ? ".codex" : ".claude", "checkpoints/sample.md")
+        FileUtils.mkdir_p(File.dirname(checkpoint))
+        File.binwrite(checkpoint, "Résumé: ".b + "c" * 5_600 + "\xff".b)
+        @env["LC_ALL"] = "C"
+        text = session_text(RUNTIMES.first, codex, "compact")
+        assert_operator(codex ? text.bytesize : text.length, :<=, codex ? 10_000 : 9999)
+        assert_includes text, "[clipped]\n</goal-sheet>\n\n" + LEDGER
+        assert_includes text, "Résumé: " + "c" * 5_600 + "�"
+        assert text.end_with?("Checkpoint file for this session: #{checkpoint}")
+        assert_equal 9999, text.length unless codex
+        assert_includes text, "Read the full goal sheet in ENGRAM_MISSIONS_FILE."
+        @env["ENGRAM_CONTEXT_MAX_CHARS"] = "7500"
+        shorter = session_text(RUNTIMES.first, codex, "compact")
+        assert_operator shorter.length, :<=, 7500
+        assert_operator shorter.bytesize, :<=, 10_000 if codex
+        assert_includes shorter, "[clipped]\n</goal-sheet>\n\n" + LEDGER
+        assert_includes shorter, "Résumé: " + "c" * 5_600 + "�"
+        assert shorter.end_with?("Checkpoint file for this session: #{checkpoint}")
+        @env.delete("ENGRAM_CONTEXT_MAX_CHARS")
+        startup = session_text(RUNTIMES.first, codex, "startup")
+        refute_includes startup, "<post-compaction-checkpoint>"
+        assert_includes startup, LEDGER
+      end
+    end
+  end
+
+  def test_the_default_session_limit_with_a_full_index
+    in_session do |path|
+      File.write(path, ACTIVE + GOALS)
+      page = File.join(@home, ".agents/memories/20261001101500_sample.md")
+      File.write(page, "---\nid: 20261001101500\ntitle: #{"m" * 24_000}\n---\nshort body\n")
+      text = session_text(RUNTIMES.first, true, "startup")
+      assert_equal 10_000, text.bytesize
+      assert_includes text, "[engram context clipped]"
+      assert_includes text, FIRST + "\n\n" + LEDGER
+      assert text.end_with?("Checkpoint file for this session: #{@home}/.codex/checkpoints/sample.md")
+    end
+  end
+
+  def test_a_large_ledger_keeps_every_heading_with_the_sheet_and_checkpoint
+    in_session do |path|
+      headings = (1..22).map { |number| "## Work #{number}" }
+      details = headings.map { |heading| "#{heading}\n**Status:** ACTIVE\n**Goal:** " + "x" * 1090 + "\n" }.join
+      File.write(path, "## GOAL SHEET\nFocus on the first goal.\n" + "g" * 9600 + "\n" + details)
+      @env["LC_ALL"] = "C"
+      direct = invoke(File.join(RUNTIMES.first, "bin/mission-inject-hook"))
+      assert_includes direct, "x" * 1090
+      [false, true].each do |codex|
+        checkpoint = File.join(@home, codex ? ".codex" : ".claude", "checkpoints/sample.md")
+        FileUtils.mkdir_p(File.dirname(checkpoint))
+        File.write(checkpoint, "Resume work.\n" + "c" * 5900)
+        text = session_text(RUNTIMES.first, codex, "compact")
+        assert_operator(codex ? text.bytesize : text.length, :<=, codex ? 10_000 : 9999)
+        assert_includes text, "<goal-sheet>\n## GOAL SHEET\nFocus on the first goal."
+        assert_includes text, "</goal-sheet>\n\n<mission-ledger>"
+        assert_equal headings, text.lines.grep(/^## Work /).map(&:strip), "Keep every active mission heading"
+        assert_includes text, "ACTIVE MISSIONS [clipped]"
+        assert_includes text, "Read the full mission details in ENGRAM_MISSIONS_FILE."
+        assert_includes text, "Resume work.\n" + "c" * 5900
+        assert text.end_with?("Checkpoint file for this session: #{checkpoint}")
+        File.write(checkpoint.sub(/\.md\z/, ".auto.md"), "d" * 6000)
+        both = session_text(RUNTIMES.first, codex, "compact")
+        assert_operator(codex ? both.bytesize : both.length, :<=, codex ? 10_000 : 9999)
+        assert_includes both, "Focus on the first goal."
+        assert_equal headings, both.lines.grep(/^## Work /).map(&:strip)
+        assert_includes both, "Resume work."
+        assert both.end_with?("Checkpoint file for this session: #{checkpoint}")
+      end
+    end
+  end
+
+  def test_all_sheet_edges_through_both_session_clients
+    in_session do |path|
+      frame = "<goal-sheet>\n## GOAL SHEET\n\n</goal-sheet>"
+      note = "\nRead the full goal sheet in ENGRAM_MISSIONS_FILE. [clipped]"
+      [4095, 4096, 4097, 40_000].each do |length|
+        body = "é" * (length - frame.length)
+        File.write(path, "## GOAL SHEET\n#{body}\n" + ACTIVE)
+        content = length <= 4096 ? body : body[0, 4096 - frame.length - note.length] + note
+        expected = "<goal-sheet>\n## GOAL SHEET\n#{content}\n</goal-sheet>"
+        [false, true].each do |codex|
+          text = session_text(RUNTIMES.first, codex, "startup")
+          assert_includes text, expected + "\n\n" + LEDGER, "Keep the exact sheet at each client limit"
+          assert_operator(codex ? text.bytesize : text.length, :<=, codex ? 10_000 : 9999)
+        end
+      end
+    end
+  end
+
+  def test_character_and_byte_limits_are_independent
+    parts = {index: "", reminder: "", sheet: "", active: "", checkpoint: "", path: ""}
+    [9998, 9999, 10_000].each do |length|
+      text = "é" * length
+      result = EngramAgent.session_text(parts.merge(index: text), 24_000)
+      assert_equal [length, 9999].min, result.length
+      assert_equal length > 9999, result.include?("[engram context clipped]")
+    end
+    [9999, 10_000, 10_001, 10_002].each do |bytes|
+      text = "é" * (bytes / 2) + "x" * (bytes % 2)
+      result = EngramAgent.session_text(parts.merge(index: text), 24_000, codex: true)
+      assert result.valid_encoding?
+      assert_equal bytes > 10_000, result.include?("[engram context clipped]")
+      assert_equal text, result if bytes <= 10_000
+      assert_includes 9999..10_000, result.bytesize
+    end
+  end
+
+  def test_a_multibyte_ledger_crosses_only_the_codex_byte_limit
+    details = ACTIVE.sub("One build", "é" * 5100)
+    active = EngramAgent.mission_sections(details)
+    parts = {index: "", reminder: "Read this.", sheet: FIRST, active: active,
+             checkpoint: "", path: "/example/checkpoint.md"}
+    complete = [parts[:reminder], FIRST, active, parts[:path]].join("\n\n")
+    assert_equal complete, EngramAgent.session_text(parts, 24_000)
+    compact = EngramAgent.session_text(parts, 24_000, codex: true)
+    assert_includes compact, "ACTIVE MISSIONS [clipped]"
+    assert_includes compact, "## Release\n"
+    assert_includes compact, FIRST
+    assert compact.end_with?(parts[:path])
+    assert_equal complete, EngramAgent.session_text(parts, 24_000)
+  end
+
   def test_the_two_distributions_and_both_session_formats
     files = RUNTIMES.map { |root| File.binread(File.join(root, "lib/engram_agent.rb")) }
     assert_equal files.first, files.last
