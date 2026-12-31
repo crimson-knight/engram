@@ -82,7 +82,7 @@ with the `reader-inject-hook --full` helper or through the engram MCP tools.
 | PreCompact | Extracts a deterministic fallback checkpoint from the transcript. Automatic compaction waits once for a fresh checkpoint when the last checkpoint is missing or stale. | Uses Claude's PreCompact event and decision output. | Uses Codex's PreCompact event and JSON `continue: false` output to pause compaction. |
 | PostCompact | Archives the compact summary and prunes checkpoints older than 14 days. | Uses Claude's PostCompact event. | Uses Codex's PostCompact event. |
 | Reader reminder | Prints a short reminder at session start; `--full` prints the reader card. | SessionStart reminder plus a command helper. | SessionStart `additionalContext` reminder plus a command helper. |
-| Mission injection | Prints the optional goal sheet before active missions from `ENGRAM_MISSIONS_FILE`. | SessionStart when configured; otherwise no-op. | SessionStart `additionalContext` when configured; otherwise no-op. |
+| Mission injection | Prints the optional goal sheet before active missions from `ENGRAM_MISSIONS_FILE`. | Adds the configured text at SessionStart. | Adds the configured text to SessionStart `additionalContext`. |
 | Reader-miss detector | Scans user messages for unclear-reader signals for the reflection gate. | Reads Claude transcript user messages. | Reads Codex rollout user messages from recognized JSONL records. |
 | Reader jargon gate | Checks a draft against the reader vocabulary in the ledger. | Shared helper used by the reader instructions. | Shared helper used by the reader skill. |
 | Reader token estimate | Gives a generic character-based token estimate. | Shared command helper. | Shared command helper. |
@@ -149,11 +149,12 @@ limit](https://code.claude.com/docs/en/hooks#json-output). The Codex hook
 keeps its decoded context within 10,000 UTF-8 bytes under the
 [default output limit](https://learn.chatgpt.com/docs/hooks).
 
-When space is tight, SessionStart reserves the checkpoint path, a short
-goal, the active headings and a reader reminder. It uses the remaining
-room for the restored checkpoint, goals, mission details, reminder and
-memory index in that order. A shortened section points to the full source.
-Run `mission-inject-hook` to read the full active details.
+When space is tight, SessionStart reserves the checkpoint path, the start of
+the saved work and goal, and a reader reminder. It keeps the active headings
+together. If even the headings would crowd out those essentials, a note
+points to the complete mission list in `ENGRAM_MISSIONS_FILE`. Remaining
+space goes to the restored checkpoint, goals, mission details, reminder and
+memory index in that order. Run `mission-inject-hook` for full active details.
 
 ## Verification
 

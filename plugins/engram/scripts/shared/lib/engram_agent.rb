@@ -9,6 +9,8 @@ require "set"
 # Shared runtime for the Claude Code and Codex adapters.
 module EngramAgent
   GOAL_SHEET_CHARS = 4096
+  PREVIEW_CHARS = 256
+  ACTIVE_NOTE = "<mission-ledger>\nACTIVE MISSIONS [clipped]\nRead the full mission details in ENGRAM_MISSIONS_FILE.\n"
   PLAIN_CONTEXT_CHARS = 9999 # The terminating newline uses the last character.
   SHEET_START = "<goal-sheet>\n## GOAL SHEET"
   CODEX_CONTEXT_BYTES = 10_000
@@ -49,7 +51,7 @@ module EngramAgent
       end
       path = expand_path(path)
       if File.file?(path)
-        File.foreach(path) do |line|
+        File.foreach(path, encoding: Encoding::UTF_8) do |line|
           match = line.match(/\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*\z/)
           next unless match && CONFIG_KEYS.include?(match[1]) && !ENV.key?(match[1])
           value = match[2]
@@ -68,7 +70,8 @@ module EngramAgent
     end
 
     def expand_path(path)
-      File.expand_path(path.to_s).force_encoding(Encoding::UTF_8)
+      native = path.to_s.dup.force_encoding(Encoding::UTF_8)
+      File.expand_path(native.sub(%r{\A~(?=/|\z)}) { home }).force_encoding(Encoding::UTF_8)
     end
 
     def engram_bin
@@ -112,6 +115,7 @@ module EngramAgent
     end
 
     def frontmatter(text)
+      text = text.dup.force_encoding(Encoding::UTF_8)
       match = text.match(/\A---\s*\n(.*?)\n---\s*\n?(.*)\z/m)
       return [{}, text] unless match
       values = {}
@@ -354,16 +358,17 @@ module EngramAgent
     end
 
     def session_outline(parts, chars, bytes)
-      sheet = fit_part(parts[:sheet], 256, SHEET_END)
+      sheet = fit_part(parts[:sheet], PREVIEW_CHARS, SHEET_END)
       active = parts[:active]
       needed = [parts[:path], parts[:checkpoint], sheet, active, parts[:reminder]].reject(&:empty?).join("\n\n")
       if needed.length > chars || needed.bytesize > bytes
         titles = active.lines.grep(/^## /).join
-        summary = "<mission-ledger>\nACTIVE MISSIONS [clipped]\nRead the full mission details in ENGRAM_MISSIONS_FILE.\n\n#{titles}</mission-ledger>"
+        summary = "#{ACTIVE_NOTE}\n#{titles}</mission-ledger>"
         active = [active, summary].min_by(&:length)
       end
       reminder = "[clipped] Read the full reader card in the engram ledger."
-      {path: parts[:path], checkpoint: "", sheet: sheet, active: active,
+      preview = fit_part(parts[:checkpoint], PREVIEW_CHARS, SHORTENED.fetch(:checkpoint))
+      {path: parts[:path], checkpoint: preview, sheet: sheet, active: active,
        reminder: [parts[:reminder], reminder].min_by(&:length),
        index: [parts[:index], SHORTENED.fetch(:index).strip].min_by(&:length)}
     end
@@ -375,9 +380,10 @@ module EngramAgent
       full = parts.transform_values { |part| display_text(part) }
       visible = full.transform_values { "" }
       outline = session_outline(full, chars, bytes)
-      # Reserve headings and sources first. Spend the remaining room in
-      # priority order, keeping the output in its original display order.
-      [outline, full].each do |candidates|
+      # A heading list can itself exceed the client limit. Reserve a
+      # pointer first, then the headings, then expand in priority order.
+      minimum = outline.merge(index: "", active: [outline[:active], ACTIVE_NOTE + "</mission-ledger>"].min_by(&:length))
+      [minimum, outline, full].each do |candidates|
         outline.each_key do |key|
           text = candidates.fetch(key)
           others = visible.reject { |name, part| name == key || part.empty? }.values
@@ -390,7 +396,7 @@ module EngramAgent
           end
         end
       end
-      visible.values.reject(&:empty?).join("\n\n")
+      visible.values_at(:index, :reminder, :sheet, :active, :checkpoint, :path).reject(&:empty?).join("\n\n")
     end
 
     def detect_codex(payload, transcript_path = nil)

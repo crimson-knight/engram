@@ -169,6 +169,15 @@ class MissionContextTest < Minitest::Test
     assert_equal ordinary, EngramAgent.fit_part(long, ordinary.length, ordinary)
   end
 
+  def test_the_restored_checkpoint_counts_characters_before_clipping
+    [5999, 6000, 6001].each do |count|
+      body = "é" * count
+      expected = count > 6000 ? "é" * 6000 + " …[clipped]" : body
+      assert_equal expected, EngramAgent.clip(body.b, 6000), "Decode the checkpoint before counting"
+    end
+    assert_equal "é�", EngramAgent.clip("é".b + "\xff".b, 6000)
+  end
+
   def test_large_goal_preserves_active_missions_and_checkpoint
     in_session do |path|
       File.write(path, "## GOAL SHEET\n" + "é" * 28_000 + "\n" + ACTIVE)
@@ -264,6 +273,12 @@ class MissionContextTest < Minitest::Test
 
   def test_character_and_byte_limits_are_independent
     parts = {index: "", reminder: "", sheet: "", active: "", checkpoint: "", path: ""}
+    [9999, 10_000, 10_001].each do |size|
+      text = "a" * size
+      result = EngramAgent.session_text(parts.merge(index: text), 24_000, codex: true)
+      assert_equal [size, 10_000].min, result.bytesize, "Codex has its own final byte"
+      assert_equal size > 10_000, result.include?("[engram context clipped]")
+    end
     [9998, 9999, 10_000].each do |length|
       text = "é" * length
       result = EngramAgent.session_text(parts.merge(index: text), 24_000)
@@ -293,6 +308,90 @@ class MissionContextTest < Minitest::Test
     assert_includes compact, FIRST
     assert compact.end_with?(parts[:path])
     assert_equal complete, EngramAgent.session_text(parts, 24_000)
+  end
+
+  def test_each_reserved_preview_counts_characters
+    [255, 256, 257].each do |length|
+      frame = "<goal-sheet>\n## GOAL SHEET\n\n</goal-sheet>"
+      sheet = frame.sub("\n\n") { "\n" + "é" * (length - frame.length) + "\n" }
+      checkpoint = "R" + "é" * (length - 1)
+      parts = {index: "", reminder: "", sheet: sheet, active: "", checkpoint: checkpoint, path: "/unit/file"}
+      overview = EngramAgent.session_outline(parts, 9999, 10_000)
+      [:sheet, :checkpoint].each do |key|
+        text = overview.fetch(key)
+        assert_equal [length, 256].min, text.length
+        assert_equal length > 256, text.include?("[clipped]")
+        assert_equal parts.fetch(key), text if length <= 256
+      end
+      full = [sheet, checkpoint, parts[:path]].join("\n\n")
+      assert_equal full, EngramAgent.session_text(parts.to_a.reverse.to_h, 24_000, codex: true)
+    end
+  end
+
+  def test_the_last_heading_that_fits_and_an_oversized_heading
+    prefix = "<mission-ledger>\nACTIVE MISSIONS [clipped]\nRead the full mission details in ENGRAM_MISSIONS_FILE.\n"
+    note = prefix + "</mission-ledger>"
+    parts = {index: "", reminder: "Read the card.", sheet: FIRST, checkpoint: "Resume.", path: "/unit/file"}
+    [false, true].product(["a", "é"]).each do |codex, letter|
+      block = prefix + "\n## #{letter}\n</mission-ledger>"
+      exact = [parts[:reminder], FIRST, block, parts[:checkpoint], parts[:path]].join("\n\n")
+      space = codex ? 10_000 - exact.bytesize : 9999 - exact.length
+      [0, 1, 40_000].each do |extra|
+        title = "## " + letter + "x" * (space + extra)
+        ledger = EngramAgent.mission_sections("#{title}\n**Status:** ACTIVE\n**Plan:** Today\n")
+        expected = extra.zero? ? prefix + "\n#{title}\n</mission-ledger>" : note
+        complete = [parts[:reminder], FIRST, expected, parts[:checkpoint], parts[:path]].join("\n\n")
+        text = EngramAgent.session_text(parts.merge(active: ledger), 24_000, codex: codex)
+        assert_equal complete, text, "A full heading list or a visible location for the active missions"
+      end
+      assert_includes EngramAgent.session_text(parts.merge(active: LEDGER), 24_000, codex: codex), LEDGER
+    end
+  end
+
+  def test_restored_work_remains_visible_when_the_heading_list_nearly_fills_the_client
+    [true, false].each do |codex|
+      # With the location, other blocks and separators this leaves 30 or 31 characters.
+      title = "## " + "h" * 9720
+      ledger = EngramAgent.mission_sections("#{title}\n**Status:** ACTIVE\n**Plan:** Today\n")
+      parts = {index: "", reminder: "Read the card.", sheet: FIRST, active: ledger,
+               checkpoint: "Resume the saved work." + "x" * 5000, path: "/unit/file"}
+      text = EngramAgent.session_text(parts, 24_000, codex: codex)
+      assert_includes text, "Resume the saved work."
+      assert_includes text, "Read the full mission details in ENGRAM_MISSIONS_FILE."
+      assert_includes text, FIRST
+      assert text.end_with?(parts[:path])
+    end
+  end
+
+  def test_configured_home_relative_missions_and_accented_index_entries
+    in_session do |path|
+      file = File.join(@home, "sesión.md")
+      File.write(file, GOALS + ACTIVE)
+      config = File.join(@home, ".config/engram/agent.env")
+      FileUtils.mkdir_p(File.dirname(config))
+      File.write(config, "ENGRAM_MISSIONS_FILE=~/sesión.md\nENGRAM_READER_NAME=Zoë\n")
+      page = File.join(@home, ".agents/memories/20261010000000_record.md")
+      File.write(page, "---\nid: 20261010000000\ntitle: Éclair\n---\nRenée\n")
+      @env.delete("ENGRAM_READER_NAME")
+      @env.delete("ENGRAM_MISSIONS_FILE")
+      RUNTIMES.product([nil, "C", "en_US.UTF-8"], [true, false]).each do |root, locale, codex|
+        @env["LC_ALL"] = locale
+        text = session_text(root, codex, "startup")
+        assert_includes text, FIRST
+        assert_includes text, "for Zoë"
+        if codex
+          assert_includes text, "Éclair"
+        else
+          index = Dir.glob(File.join(@home, ".claude/projects/*/memory/MEMORY.md")).fetch(0)
+          assert_includes File.read(index), "Éclair"
+          generated = File.join(File.dirname(index), "20261010000000-record.md")
+          assert_includes File.read(generated), "Renée"
+        end
+      end
+      File.write(path, ACTIVE)
+      @env["ENGRAM_MISSIONS_FILE"] = path
+      assert_equal LEDGER + "\n", invoke(File.join(RUNTIMES.first, "bin/mission-inject-hook"))
+    end
   end
 
   def test_the_two_distributions_and_both_session_formats
