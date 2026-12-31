@@ -37,6 +37,8 @@ jobs:
           mkdir "$RUNNER_TEMP/crystal"
           tar -xzf "$archive" -C "$RUNNER_TEMP/crystal" --strip-components=2
           echo "$RUNNER_TEMP/crystal/bin" >> "$GITHUB_PATH"
+      - name: Check mission context in both agent kits
+        run: ruby integrations/test/mission_context_test.rb
       - name: Check formatting
         run: crystal tool format --check src spec
       - name: Install the locked shards

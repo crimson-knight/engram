@@ -8,6 +8,19 @@ require "set"
 
 # Shared runtime for the Claude Code and Codex adapters.
 module EngramAgent
+  GOAL_SHEET_CHARS = 4096
+  PREVIEW_CHARS = 256
+  ACTIVE_NOTE = "<mission-ledger>\nACTIVE MISSIONS [clipped]\nRead the full mission details in ENGRAM_MISSIONS_FILE.\n"
+  PLAIN_CONTEXT_CHARS = 9999 # The terminating newline uses the last character.
+  SHEET_START = "<goal-sheet>\n## GOAL SHEET"
+  CODEX_CONTEXT_BYTES = 10_000
+  SHEET_END = "\nRead the full goal sheet in ENGRAM_MISSIONS_FILE. [clipped]\n</goal-sheet>"
+  SHORTENED = {
+    sheet: SHEET_END,
+    index: "\n[engram context clipped] Read the full index in the engram ledger.",
+    checkpoint: "\n[clipped] Read the full checkpoint at the path below.\n</post-compaction-checkpoint>",
+    path: "\n[checkpoint path clipped]",
+  }.freeze
   CONFIG_KEYS = %w[
     ENGRAM_LEDGER ENGRAM_BIN ENGRAM_MISSIONS_FILE ENGRAM_READER_NAME
     ENGRAM_MEMORY_VIEW_DIR ENGRAM_CHECKPOINT_DIR ENGRAM_GATE_BYPASS
@@ -38,7 +51,7 @@ module EngramAgent
       end
       path = expand_path(path)
       if File.file?(path)
-        File.foreach(path) do |line|
+        File.foreach(path, encoding: Encoding::UTF_8) do |line|
           match = line.match(/\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*\z/)
           next unless match && CONFIG_KEYS.include?(match[1]) && !ENV.key?(match[1])
           value = match[2]
@@ -53,11 +66,12 @@ module EngramAgent
     end
 
     def home
-      ENV["HOME"] || Dir.home
+      (ENV["HOME"] || Dir.home).dup.force_encoding(Encoding::UTF_8)
     end
 
     def expand_path(path)
-      File.expand_path(path.to_s)
+      native = path.to_s.dup.force_encoding(Encoding::UTF_8)
+      File.expand_path(native.sub(%r{\A~(?=/|\z)}) { home }).force_encoding(Encoding::UTF_8)
     end
 
     def engram_bin
@@ -101,6 +115,7 @@ module EngramAgent
     end
 
     def frontmatter(text)
+      text = text.dup.force_encoding(Encoding::UTF_8)
       match = text.match(/\A---\s*\n(.*?)\n---\s*\n?(.*)\z/m)
       return [{}, text] unless match
       values = {}
@@ -177,11 +192,11 @@ module EngramAgent
       load_config
       configured = ENV["ENGRAM_MEMORY_VIEW_DIR"]
       return expand_path(configured) unless configured.to_s.empty?
-      project = ENV["CLAUDE_PROJECT_DIR"].to_s
+      project = ENV["CLAUDE_PROJECT_DIR"].to_s.dup.force_encoding(Encoding::UTF_8)
       project = payload["cwd"].to_s if project.empty?
       project = repo_with_memories(project) || project unless project.empty?
       return nil if project.empty? || !project.start_with?("/")
-      encoded = "-#{project.sub(%r{\A/}, "").tr("/", "-")}"
+      encoded = "-#{project.dup.force_encoding(Encoding::UTF_8).sub(%r{\A/}, "").tr("/", "-")}"
       claude_home = ENV["CLAUDE_CONFIG_DIR"].to_s.empty? ? File.join(home, ".claude") : expand_path(ENV["CLAUDE_CONFIG_DIR"])
       File.join(claude_home, "projects", encoded, "memory")
     end
@@ -284,16 +299,32 @@ module EngramAgent
       TEXT
     end
 
-    def missions_context
+    def mission_document
       load_config
-      path = ENV["ENGRAM_MISSIONS_FILE"].to_s
-      return "" if path.empty?
+      path = ENV["ENGRAM_MISSIONS_FILE"]
+      return "" if path.to_s.empty?
+      path = path.dup.force_encoding(Encoding::UTF_8)
+      raise EncodingError, "invalid UTF-8 in mission input" unless path.valid_encoding?
       path = expand_path(path)
       return "" unless File.file?(path)
-      sections = File.read(path).split(/^##\s+/, -1).drop(1)
-      active = sections.select { |section| section.match?(/\*\*Status:\*\*\s*ACTIVE/i) }
-      return "" if active.empty?
-      output = +"<mission-ledger>\nACTIVE MISSIONS (resolve work against these names and aliases before starting):\n\n"
+      markdown = File.binread(path).force_encoding(Encoding::UTF_8)
+      raise EncodingError, "invalid UTF-8 in mission input" unless markdown.valid_encoding?
+      markdown
+    rescue StandardError => e
+      warn "engram-agent: mission injection skipped: #{e.class}: #{e.message}"
+      ""
+    end
+
+    def mission_parts(markdown)
+      sections = markdown.split(/^##[ \t]+/, -1).drop(1)
+      sheets, missions = sections.partition { |section| section.match?(/\AGOAL SHEET\b/) }
+      sheet = sheets.empty? ? "" : "<goal-sheet>\n## #{sheets.first.strip}\n</goal-sheet>"
+      sheet = fit_part(sheet, GOAL_SHEET_CHARS, SHEET_END)
+      output = +""
+      active = missions.select { |section| section.match?(/\*\*Status:\*\*\s*ACTIVE/i) }
+      return [sheet, output] if active.empty?
+
+      output << "<mission-ledger>\nACTIVE MISSIONS (resolve work against these names and aliases before starting):\n\n"
       active.each do |section|
         lines = section.lines
         output << "## #{lines.first.to_s.strip}\n"
@@ -301,10 +332,71 @@ module EngramAgent
         output << "\n"
       end
       output << "If this work matches none, record the matching mission in the configured source.\n</mission-ledger>"
-      output
-    rescue StandardError => e
-      warn "engram-agent: mission injection skipped: #{e.class}: #{e.message}"
-      ""
+      [sheet, output]
+    end
+
+    def mission_sections(markdown)
+      mission_parts(markdown).reject(&:empty?).join("\n\n")
+    end
+
+    def missions_context
+      mission_sections(mission_document)
+    end
+
+    def display_text(value)
+      value.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+    end
+
+    def fit_part(text, space, ending, bytes = text.bytesize)
+      return text if text.length <= space && text.bytesize <= bytes
+      room = [space, bytes].min
+      return "" if room < "[clipped]".length
+      minimum = ending == SHEET_END ? SHEET_START.length : 0
+      return "[clipped]" if room < ending.length + minimum
+      prefix = text[0, space - ending.length].byteslice(0, bytes - ending.bytesize)
+      prefix.scrub("") + ending
+    end
+
+    def session_outline(parts, chars, bytes)
+      sheet = fit_part(parts[:sheet], PREVIEW_CHARS, SHEET_END)
+      active = parts[:active]
+      needed = [parts[:path], parts[:checkpoint], sheet, active, parts[:reminder]].reject(&:empty?).join("\n\n")
+      if needed.length > chars || needed.bytesize > bytes
+        titles = active.lines.grep(/^## /).join
+        summary = "#{ACTIVE_NOTE}\n#{titles}</mission-ledger>"
+        active = [active, summary].min_by(&:length)
+      end
+      reminder = "[clipped] Read the full reader card in the engram ledger."
+      preview = fit_part(parts[:checkpoint], PREVIEW_CHARS, SHORTENED.fetch(:checkpoint))
+      {path: parts[:path], checkpoint: preview, sheet: sheet, active: active,
+       reminder: [parts[:reminder], reminder].min_by(&:length),
+       index: [parts[:index], SHORTENED.fetch(:index).strip].min_by(&:length)}
+    end
+
+    # A nonempty addition costs one separator per other visible block.
+    def session_text(parts, maximum, codex: false)
+      chars = codex ? maximum : [maximum, PLAIN_CONTEXT_CHARS].min
+      bytes = codex ? CODEX_CONTEXT_BYTES : 4 * chars
+      full = parts.transform_values { |part| display_text(part) }
+      visible = full.transform_values { "" }
+      outline = session_outline(full, chars, bytes)
+      # A heading list can itself exceed the client limit. Reserve a
+      # pointer first, then the headings, then expand in priority order.
+      minimum = outline.merge(index: "", active: [outline[:active], ACTIVE_NOTE + "</mission-ledger>"].min_by(&:length))
+      [minimum, outline, full].each do |candidates|
+        outline.each_key do |key|
+          text = candidates.fetch(key)
+          others = visible.reject { |name, part| name == key || part.empty? }.values
+          space = chars - others.sum { |part| part.length + 2 }
+          available = bytes - others.sum { |part| part.bytesize + 2 }
+          if SHORTENED.key?(key)
+            visible[key] = fit_part(text, space, SHORTENED.fetch(key), available)
+          elsif text.length <= space && text.bytesize <= available
+            visible[key] = text
+          end
+        end
+      end
+      visible.values_at(:index, :reminder, :sheet, :active, :checkpoint, :path).reject(&:empty?).join("\n\n")
     end
 
     def detect_codex(payload, transcript_path = nil)
@@ -356,30 +448,25 @@ module EngramAgent
     def session_start(payload)
       load_config
       codex = detect_codex(payload)
-      context = []
+      index = ""
       begin
         root, = require_ledger(payload["cwd"].to_s.empty? ? Dir.pwd : payload["cwd"])
         if codex
           _out, err, status = Open3.capture3(engram_bin, "sync", "--quiet", chdir: root)
           warn "engram-agent: engram sync warning: #{err.strip}" unless status.success?
-          context << memory_index(memory_entries(root))
+          index = memory_index(memory_entries(root))
         else
           sync_memory_view(root, default_memory_view_dir(payload))
         end
       rescue StandardError => e
         warn "engram-agent: session memory setup skipped: #{e.class}: #{e.message}"
       end
-      context << reader_reminder
-      mission = missions_context
-      context << mission unless mission.empty?
-      if payload["source"] == "compact" && (restored = restore_checkpoint(payload))
-        context << restored
-      end
-      context << "Checkpoint file for this session: #{checkpoint_file(payload)}"
-      combined = context.join("\n\n")
+      sheet, active = mission_parts(mission_document)
+      restored = restore_checkpoint(payload) if payload["source"] == "compact"
+      parts = {index: index, reminder: reader_reminder, sheet: sheet, active: active,
+               checkpoint: restored, path: "Checkpoint file for this session: #{checkpoint_file(payload)}"}
       maximum = (ENV["ENGRAM_CONTEXT_MAX_CHARS"] || "24000").to_i
-      combined = combined[0, maximum] + "\n[engram context clipped]" if combined.length > maximum
-      emit_hook_context(payload, "SessionStart", combined)
+      emit_hook_context(payload, "SessionStart", session_text(parts, maximum, codex: codex))
       0
     end
 
@@ -595,7 +682,7 @@ module EngramAgent
     end
 
     def clip(value, length)
-      text = value.to_s.strip
+      text = display_text(value).strip
       text.length > length ? text[0, length] + " …[clipped]" : text
     end
 
@@ -680,7 +767,9 @@ module EngramAgent
     end
 
     def read_payload
-      parsed = JSON.parse(STDIN.read)
+      input = STDIN.read.force_encoding(Encoding::UTF_8)
+      return {} unless input.valid_encoding?
+      parsed = JSON.parse(input)
       parsed.is_a?(Hash) ? parsed : {}
     rescue StandardError
       {}

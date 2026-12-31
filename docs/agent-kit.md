@@ -77,12 +77,12 @@ with the `reader-inject-hook --full` helper or through the engram MCP tools.
 
 | Hook or helper | What it does | Claude Code | Codex CLI |
 |---|---|---|---|
-| SessionStart | Syncs the ledger; adds a short reader reminder and optional active missions. On compact resume it restores the checkpoint. | Writes a `MEMORY.md` index and page files to Claude's project auto-memory directory, then emits the reminder. | Emits a `MEMORY.md`-style index and reminder in `hookSpecificOutput.additionalContext` on startup, resume, clear, and compact. |
+| SessionStart | Syncs the ledger and adds a short reader reminder, the optional goal sheet and active missions. On compact resume it restores the checkpoint. | Writes a `MEMORY.md` index and page files to Claude's project auto-memory directory, then emits the reminder. | Emits a `MEMORY.md`-style index and reminder in `hookSpecificOutput.additionalContext` on startup, resume, clear, and compact. |
 | Stop reflection gate | Scans the transcript. If it finds a state-changing action without a new ledger entry, it blocks once and asks for a useful migration. An unclear-reader message also requires a new memory with topic `reader`. | Reads transcript lines with user messages and `Write`, `Edit`, or `MultiEdit` tool calls. | Reads rollout JSONL `response_item` calls, including `apply_patch` and `exec` command input, and uses Codex Stop fields such as `transcript_path`, `stop_hook_active`, `hook_event_name`, and `turn_id`. A repeated block is allowed through to prevent a loop. |
 | PreCompact | Extracts a deterministic fallback checkpoint from the transcript. Automatic compaction waits once for a fresh checkpoint when the last checkpoint is missing or stale. | Uses Claude's PreCompact event and decision output. | Uses Codex's PreCompact event and JSON `continue: false` output to pause compaction. |
 | PostCompact | Archives the compact summary and prunes checkpoints older than 14 days. | Uses Claude's PostCompact event. | Uses Codex's PostCompact event. |
 | Reader reminder | Prints a short reminder at session start; `--full` prints the reader card. | SessionStart reminder plus a command helper. | SessionStart `additionalContext` reminder plus a command helper. |
-| Mission injection | Prints active missions from the optional `ENGRAM_MISSIONS_FILE`. | SessionStart when configured; otherwise no-op. | SessionStart `additionalContext` when configured; otherwise no-op. |
+| Mission injection | Prints the optional goal sheet before active missions from `ENGRAM_MISSIONS_FILE`. | Adds the configured text at SessionStart. | Adds the configured text to SessionStart `additionalContext`. |
 | Reader-miss detector | Scans user messages for unclear-reader signals for the reflection gate. | Reads Claude transcript user messages. | Reads Codex rollout user messages from recognized JSONL records. |
 | Reader jargon gate | Checks a draft against the reader vocabulary in the ledger. | Shared helper used by the reader instructions. | Shared helper used by the reader skill. |
 | Reader token estimate | Gives a generic character-based token estimate. | Shared command helper. | Shared command helper. |
@@ -136,12 +136,25 @@ environment inherited by Codex. Hook commands read the same values.
 |---|---|
 | `ENGRAM_LEDGER` | Nearest Git repository containing `.agents/memories`, then `~/agent_memory`. |
 | `ENGRAM_BIN` | `engram` resolved from `PATH`. |
-| `ENGRAM_MISSIONS_FILE` | Unset; mission injection becomes a no-op. |
+| `ENGRAM_MISSIONS_FILE` | Optional UTF-8 Markdown file. The first level-two heading beginning with the words `GOAL SHEET` supplies the goals, even without active missions. A title such as `## GOAL SHEET, May` works. The next level-two heading ends the section. The goal block has a 4,096-character limit including its tags. Longer text ends with `[clipped]` before the closing tag. |
+| `ENGRAM_CONTEXT_MAX_CHARS` | Session context has a default ceiling of 24,000 Unicode characters. A smaller configured limit applies alongside the client limits below. |
 | `ENGRAM_READER_NAME` | Unset; reminder says “the user.” |
 | `ENGRAM_MEMORY_VIEW_DIR` | Claude only; derived from `CLAUDE_PROJECT_DIR` or SessionStart `cwd` when unset. |
 | `ENGRAM_CHECKPOINT_DIR` | Harness-specific checkpoint folder below Claude config or `CODEX_HOME`. |
 | `ENGRAM_AGENT_ENV` | Optional config file path; default is `$XDG_CONFIG_HOME/engram/agent.env` or `~/.config/engram/agent.env`. |
 | `ENGRAM_GATE_BYPASS` | Unset; set to `1` only to bypass Stop reflection checks. |
+
+Plain text reserves a final newline within the [10,000-character Claude Code
+limit](https://code.claude.com/docs/en/hooks#json-output). The Codex hook
+keeps its decoded context within 10,000 UTF-8 bytes under the
+[default output limit](https://learn.chatgpt.com/docs/hooks).
+
+When space is tight, SessionStart reserves the checkpoint path, the start of
+the saved work and goal, and a reader reminder. It keeps the active headings
+together. If even the headings would crowd out those essentials, a note
+points to the complete mission list in `ENGRAM_MISSIONS_FILE`. Remaining
+space goes to the restored checkpoint, goals, mission details, reminder and
+memory index in that order. Run `mission-inject-hook` for full active details.
 
 ## Verification
 
